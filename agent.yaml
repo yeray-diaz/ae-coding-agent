@@ -1,2 +1,18 @@
 name: ae-coding-agent
 entrypoint: ae_coding_agent.app:app
+
+# Egress: the agent's LLM calls route through the platform's secure LLM
+# path (tool sandbox), and the agent sandbox may need it too — allow the
+# OpenRouter endpoint for both. Tools here are local (agent sandbox), so
+# no other destinations are needed.
+sandboxes:
+  agent:
+    network:
+      egress:
+        - fqdn: openrouter.ai
+          ports: [443]
+  tool:
+    network:
+      egress:
+        - fqdn: openrouter.ai
+          ports: [443]
