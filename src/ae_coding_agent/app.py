@@ -96,10 +96,31 @@ def run_command(command: str) -> str:
 
 # ---------------------------------------------------------------- graph
 
-def _build_model() -> ChatOllama:
+def _build_model():
+    """Construct the LangChain chat model.
+
+    AGENT_LLM_PROVIDER picks the client:
+    - ``ollama`` (default): native ChatOllama — the local CLI/TOOL-mode path.
+    - ``openai``: an OpenAI-compatible client (AGENT_OPENAI_BASE_URL, default
+      ``<AGENT_OLLAMA_HOST>/v1`` — Ollama serves that endpoint). The platform's
+      secure LLM path expects a provider client with a non-empty key, so this
+      is how the same local model runs under ``agentengine dev up`` / Atlas.
+    """
+    provider = os.environ.get("AGENT_LLM_PROVIDER", "ollama").lower()
+    model = os.environ.get("AGENT_MODEL", "qwen4:35b-a3b-dflash2-nvfp4")
+    host = os.environ.get("AGENT_OLLAMA_HOST", "http://localhost:11434")
+    if provider == "openai":
+        from langchain_openai import ChatOpenAI
+
+        return ChatOpenAI(
+            model=model,
+            base_url=os.environ.get("AGENT_OPENAI_BASE_URL",
+                                    host.rstrip("/") + "/v1"),
+            api_key=os.environ.get("OPENAI_API_KEY", "ollama"),
+        )
     return ChatOllama(
-        model=os.environ.get("AGENT_MODEL", "qwen4:35b-a3b-dflash2-nvfp4"),
-        base_url=os.environ.get("AGENT_OLLAMA_HOST", "http://localhost:11434"),
+        model=model,
+        base_url=host,
         num_ctx=int(os.environ.get("AGENT_NUM_CTX", "8192")),
     )
 

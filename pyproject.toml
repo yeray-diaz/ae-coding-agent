@@ -8,6 +8,7 @@ dependencies = [
     "langchain-ollama",
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    "langchain-openai>=1.8.10",
 ]
 
 [dependency-groups]
