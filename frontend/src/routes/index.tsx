@@ -2,11 +2,14 @@ import { createFileRoute } from '@tanstack/react-router'
 import * as React from 'react'
 
 import {
-  createSession,
-  fetchHistory,
-  streamTurn,
-  type Approval,
-  type ChatMessage,
+  allowedDecisions,
+  isConfigured,
+  invokeStream,
+  resumeExecution,
+  waitUntilSettled,
+  CONFIG,
+  type ExecutionState,
+  type InvokeMeta,
 } from '~/lib/api'
 
 export const Route = createFileRoute('/')({
@@ -17,96 +20,105 @@ export const Route = createFileRoute('/')({
 
 type ChatItem =
   | { kind: 'user'; text: string }
-  | { kind: 'assistant'; text: string }
-  | { kind: 'tool_call'; tool: string; args: unknown }
-  | { kind: 'tool_result'; tool: string | null; result: string }
+  | { kind: 'assistant'; text: string; live?: boolean }
+  | { kind: 'step'; text: string }
 
 const SESSION_KEY = 'ae-coding-agent-session'
 
-function historyToItems(messages: ChatMessage[]): ChatItem[] {
-  const items: ChatItem[] = []
-  for (const m of messages) {
-    if (m.role === 'user') items.push({ kind: 'user', text: m.content })
-    else if (m.role === 'assistant' && m.content)
-      items.push({ kind: 'assistant', text: m.content })
-  }
-  return items
+function describeStep(chunk: { metadata?: Record<string, unknown> }): string {
+  const meta = chunk.metadata ?? {}
+  const name = (meta.tool ?? meta.name ?? meta.step ?? '') as string
+  const rest = JSON.stringify(meta)
+  const text = name ? `step: ${name}` : 'step'
+  return rest && rest !== '{}' ? `${text} ${rest}`.slice(0, 200) : text
 }
 
 // ---------------------------------------------------------------- component
 
 function Chat() {
-  const [threadId, setThreadId] = React.useState<string | null>(null)
   const [items, setItems] = React.useState<ChatItem[]>([])
   const [input, setInput] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const [approvals, setApprovals] = React.useState<Approval[]>([])
+  const [suspend, setSuspend] = React.useState<{
+    executionId: string
+    state: ExecutionState
+  } | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const sessionRef = React.useRef<string | null>(
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem(SESSION_KEY)
+      : null,
+  )
   const bottomRef = React.useRef<HTMLDivElement>(null)
 
-  // Resume the previous session (from localStorage) or start a fresh one.
-  React.useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      const saved =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem(SESSION_KEY)
-          : null
-      try {
-        if (saved) {
-          const history = await fetchHistory(saved)
-          if (cancelled) return
-          setThreadId(saved)
-          setItems(historyToItems(history))
-        } else {
-          const id = await createSession()
-          if (cancelled) return
-          setThreadId(id)
-          localStorage.setItem(SESSION_KEY, id)
-        }
-      } catch {
-        if (!cancelled) setError('Could not reach the agent API server.')
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  // Keep the newest message in view.
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [items, busy, approvals])
+  }, [items, busy, suspend])
 
-  async function consumeTurn(path: string, body: unknown) {
-    setBusy(true)
+  function appendAssistant(text: string, live = false) {
+    setItems((prev) => [...prev, { kind: 'assistant', text, live }])
+  }
+
+  function appendLiveText(delta: string) {
+    setItems((prev) => {
+      const last = prev[prev.length - 1]
+      if (last?.kind === 'assistant' && last.live) {
+        const next = [...prev]
+        next[prev.length - 1] = {
+          kind: 'assistant',
+          text: last.text + delta,
+          live: true,
+        }
+        return next
+      }
+      return [...prev, { kind: 'assistant', text: delta, live: true }]
+    })
+  }
+
+  function sealLiveText() {
+    setItems((prev) =>
+      prev.map((it) =>
+        it.kind === 'assistant' && it.live ? { ...it, live: false } : it,
+      ),
+    )
+  }
+
+  async function send(text: string) {
+    if (!text.trim() || busy || suspend) return
+    setInput('')
     setError(null)
+    setItems((prev) => [...prev, { kind: 'user', text }])
+    setBusy(true)
+
+    const meta: InvokeMeta = {
+      sessionId: sessionRef.current,
+      executionId: null,
+    }
+    let streamed = ''
     try {
-      for await (const event of streamTurn(path, body)) {
-        if (event.kind === 'tool_call') {
-          setItems((prev) => [
-            ...prev,
-            { kind: 'tool_call', tool: event.tool, args: event.args },
-          ])
-        } else if (event.kind === 'tool_result') {
-          setItems((prev) => [
-            ...prev,
-            { kind: 'tool_result', tool: event.tool, result: event.result },
-          ])
-        } else if (event.kind === 'status') {
-          const status = event.status
-          if (status.status === 'complete') {
-            if (status.response) {
-              setItems((prev) => [
-                ...prev,
-                { kind: 'assistant', text: status.response },
-              ])
-            }
-          } else if (status.status === 'awaiting_approval') {
-            setApprovals(status.approvals)
-          } else {
-            setError(status.detail)
-          }
+      for await (const chunk of invokeStream(text, meta.sessionId, meta)) {
+        if (chunk.chunk_type === 'text' && chunk.content) {
+          streamed += chunk.content
+          appendLiveText(chunk.content)
+        } else if (chunk.chunk_type === 'step') {
+          setItems((prev) => [...prev, { kind: 'step', text: describeStep(chunk) }])
+        } else if (chunk.chunk_type === 'error') {
+          setError(chunk.content ?? 'run failed')
+        }
+      }
+      sealLiveText()
+      if (meta.sessionId) {
+        sessionRef.current = meta.sessionId
+        localStorage.setItem(SESSION_KEY, meta.sessionId)
+      }
+      if (meta.executionId) {
+        const state = await waitUntilSettled(meta.executionId)
+        if (state.status === 'suspended') {
+          setSuspend({ executionId: meta.executionId, state })
+        } else if (state.status === 'error') {
+          setError('The run failed — see the execution logs.')
+        } else if (!streamed && state.response) {
+          appendAssistant(String(state.response))
         }
       }
     } catch (e) {
@@ -116,42 +128,61 @@ function Chat() {
     }
   }
 
-  async function send(text: string) {
-    if (!threadId || !text.trim() || busy) return
-    setInput('')
-    setItems((prev) => [...prev, { kind: 'user', text }])
-    await consumeTurn(`/sessions/${threadId}/messages`, { message: text })
-  }
-
-  async function decide(approval: Approval, approved: boolean) {
-    if (!threadId || busy) return
-    setApprovals([])
-    setItems((prev) => [
-      ...prev,
-      {
-        kind: 'user',
-        text: approved
-          ? `Approved: ${approval.command ?? '(unknown command)'}`
-          : `Denied: ${approval.command ?? '(unknown command)'}`,
-      },
-    ])
-    await consumeTurn(`/sessions/${threadId}/approvals`, {
-      decisions: { [approval.id]: approved },
-    })
-  }
-
-  async function newSession() {
-    if (busy) return
+  async function decide(decision: string) {
+    if (!suspend || busy) return
+    const { executionId, state } = suspend
+    setSuspend(null)
+    setItems((prev) => [...prev, { kind: 'user', text: `Decision: ${decision}` }])
+    setBusy(true)
     try {
-      const id = await createSession()
-      setThreadId(id)
-      localStorage.setItem(SESSION_KEY, id)
-      setItems([])
-      setApprovals([])
-      setError(null)
-    } catch {
-      setError('Could not reach the agent API server.')
+      await resumeExecution(executionId, decision)
+      const settled = await waitUntilSettled(executionId)
+      if (settled.status === 'suspended') {
+        setSuspend({ executionId, state: settled })
+      } else if (settled.status === 'completed') {
+        if (settled.response) appendAssistant(String(settled.response))
+      } else if (settled.status === 'error') {
+        setError('The resumed run failed — see the execution logs.')
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Resume failed')
+    } finally {
+      setBusy(false)
     }
+  }
+
+  function newSession() {
+    if (busy) return
+    sessionRef.current = null
+    localStorage.removeItem(SESSION_KEY)
+    setItems([])
+    setSuspend(null)
+    setError(null)
+  }
+
+  if (!isConfigured()) {
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <h1 className="mb-3 text-lg font-semibold">ae-coding-agent</h1>
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm dark:border-amber-700 dark:bg-amber-950">
+          <p className="mb-2 font-medium">Frontend not configured.</p>
+          <p className="mb-2">
+            Set these in <code>frontend/.env</code> (then restart{' '}
+            <code>npm run dev</code>):
+          </p>
+          <pre className="rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10">
+            {`VITE_AE_BASE_URL=…      # local Magenta stack or cloud API
+VITE_AE_PROJECT_ID=…
+VITE_AE_WORKSPACE_ID=…
+VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
+          </pre>
+          <p className="mt-2">
+            Start the agent with <code>agentengine dev up</code> (or deploy
+            it), then point the UI at the invocation API.
+          </p>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -160,13 +191,15 @@ function Chat() {
         <div>
           <h1 className="text-lg font-semibold">ae-coding-agent</h1>
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            {threadId ? `session ${threadId.slice(0, 8)}…` : 'connecting…'}
+            {sessionRef.current
+              ? `session ${sessionRef.current.slice(0, 8)}…`
+              : 'new session — invoke API via Atlas Agent Engine'}
           </p>
         </div>
         <button
           type="button"
           onClick={newSession}
-          disabled={busy || !threadId}
+          disabled={busy}
           className="rounded-md border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
         >
           New session
@@ -176,49 +209,41 @@ function Chat() {
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {items.length === 0 && !busy && (
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            Ask the agent to do something in this workspace — it can read,
-            write, search, and run commands (commands need your approval).
+            Ask the agent to do something — it can read, write, search, and run
+            commands (commands pause for your approval).
           </p>
         )}
         {items.map((item, i) => (
           <ItemView key={i} item={item} />
         ))}
-        {busy && (
+        {busy && !suspend && (
           <p className="animate-pulse text-sm text-gray-500 dark:text-gray-400">
             working…
           </p>
         )}
-        {approvals.map((approval) => (
-          <div
-            key={approval.id}
-            className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-700 dark:bg-amber-950"
-          >
+        {suspend && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-700 dark:bg-amber-950">
             <p className="mb-2 font-medium">
-              The agent wants to run a command:
+              Execution suspended for human review:
             </p>
-            <code className="block break-all rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10">
-              {approval.command ?? '(no command)'}
-            </code>
-            <div className="mt-2 flex gap-2">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => decide(approval, true)}
-                className="rounded-md bg-green-600 px-3 py-1.5 text-white hover:bg-green-700 disabled:opacity-50"
-              >
-                Approve
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => decide(approval, false)}
-                className="rounded-md border border-gray-300 px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
-              >
-                Deny
-              </button>
+            <pre className="mb-2 max-h-40 overflow-auto rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10">
+              {JSON.stringify(suspend.state.suspend_context ?? {}, null, 2)}
+            </pre>
+            <div className="flex flex-wrap gap-2">
+              {allowedDecisions(suspend.state).map((decision) => (
+                <button
+                  key={decision}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => decide(decision)}
+                  className="rounded-md bg-green-600 px-3 py-1.5 text-white hover:bg-green-700 disabled:opacity-50"
+                >
+                  {decision}
+                </button>
+              ))}
             </div>
           </div>
-        ))}
+        )}
         {error && (
           <p className="rounded-md border border-red-300 bg-red-50 p-2 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
             {error}
@@ -245,12 +270,12 @@ function Chat() {
           }}
           rows={2}
           placeholder={busy ? 'Working…' : 'Ask the agent… (Enter to send)'}
-          disabled={busy || approvals.length > 0 || !threadId}
+          disabled={busy || suspend !== null}
           className="flex-1 resize-none rounded-md border border-gray-300 p-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900"
         />
         <button
           type="submit"
-          disabled={busy || !input.trim() || !threadId || approvals.length > 0}
+          disabled={busy || suspend !== null || !input.trim()}
           className="self-stretch rounded-md bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
         >
           Send
@@ -266,7 +291,7 @@ function ItemView({ item }: { item: ChatItem }) {
   if (item.kind === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[80%] rounded-lg bg-blue-600 px-3 py-2 text-sm text-white">
+        <div className="max-w-[80%] whitespace-pre-wrap rounded-lg bg-blue-600 px-3 py-2 text-sm text-white">
           {item.text}
         </div>
       </div>
@@ -275,28 +300,22 @@ function ItemView({ item }: { item: ChatItem }) {
   if (item.kind === 'assistant') {
     return (
       <div className="flex justify-start">
-        <div className="max-w-[80%] whitespace-pre-wrap rounded-lg bg-gray-100 px-3 py-2 text-sm dark:bg-gray-800">
+        <div
+          className={`max-w-[80%] whitespace-pre-wrap rounded-lg bg-gray-100 px-3 py-2 text-sm dark:bg-gray-800${
+            item.live ? ' ring-1 ring-blue-400' : ''
+          }`}
+        >
           {item.text}
+          {item.live && (
+            <span className="ml-1 inline-block h-3 w-1.5 animate-pulse bg-blue-500 align-middle" />
+          )}
         </div>
       </div>
     )
   }
-  if (item.kind === 'tool_call') {
-    return (
-      <div className="pl-1 font-mono text-xs text-gray-500 dark:text-gray-400">
-        🔧 <span className="font-semibold">{item.tool}</span>{' '}
-        {JSON.stringify(item.args)}
-      </div>
-    )
-  }
   return (
-    <details className="pl-1 font-mono text-xs text-gray-500 dark:text-gray-400">
-      <summary className="cursor-pointer">
-        ✓ {item.tool ?? 'tool'} result ({item.result.length} chars)
-      </summary>
-      <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-black/5 p-2 dark:bg-white/5">
-        {item.result}
-      </pre>
-    </details>
+    <div className="pl-1 font-mono text-xs text-gray-500 dark:text-gray-400">
+      ⚙ {item.text}
+    </div>
   )
 }

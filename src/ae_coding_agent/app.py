@@ -62,15 +62,33 @@ def search_files(pattern: str, path: str = ".") -> str:
     return tools.tool_search_files({"pattern": pattern, "path": path})
 
 
+def _approved(decision) -> bool:
+    """Interpret a human-review decision.
+
+    The platform resumes suspended executions with the reviewer's decision
+    (a string from the agent's ``allowed_decisions``, possibly wrapped in a
+    dict); the local CLI resumes with ``Command(resume=True/False)``.
+    """
+    if isinstance(decision, bool):
+        return decision
+    if isinstance(decision, dict):
+        decision = decision.get("decision")
+    return isinstance(decision, str) and decision.lower() in (
+        "approve", "approved", "yes", "true")
+
+
 @app.tool()
 def run_command(command: str) -> str:
     """Run a shell command in the workspace directory and return its output."""
     if not _auto_yes():
-        # Pause the graph right here. On Atlas this is a durable native
-        # interrupt: the platform persists the pause across processes and
-        # resumes with Command(resume=True/False).
-        approved = interrupt({"command": command})
-        if not approved:
+        # Pause the graph here. On Atlas this is a durable native interrupt:
+        # the execution suspends, reviewers see the suspend context (command
+        # + allowed decisions), and the platform resumes with their decision.
+        decision = interrupt({
+            "command": command,
+            "allowed_decisions": ["approve", "reject"],
+        })
+        if not _approved(decision):
             return ("Error: the user did not approve this command. "
                     "Do not retry the same command; find another approach.")
     return tools.tool_run_command({"command": command})

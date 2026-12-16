@@ -24,26 +24,24 @@ it builds the same graph in-process and handles approvals on stdin.
 ## Layout
 
 ```
-agent.yaml                  # platform config: name + entrypoint (module:app)
+agent.yaml                  # platform contract: entrypoint (module:app)
 src/ae_coding_agent/
   app.py                    # App instance, @app.tool() tools, @app.entrypoint graph builder
   tools.py                  # sandboxed tool implementations (no LangChain imports)
   prompts.py                # system prompt (lazy workspace read)
-  cli.py                    # local TOOL-mode CLI (approvals on stdin)
-  server.py                 # local dev HTTP API (FastAPI + SSE) — see note below
+  cli.py                    # local terminal CLI (TOOL mode, approvals on stdin)
 frontend/                   # TanStack Start chat UI (Vite + React + Tailwind)
 tests/
   test_tools.py             # unit tests: sandboxing + tool behavior
   test_agent.py             # graph tests via the SDK's build_test_graph/FakeChatModel
-  test_server.py            # HTTP API tests: SSE turns, approval flow, history
 ```
 
-> **`server.py` is a local dev shim, not a replacement for the platform.**
-> The SDK's bundled servers (`AERServer` / `ToolServer`) speak Atlas
-> Agent Engine's *internal* protocol inside platform pods; the client-facing
-> API on Atlas is the hosted service. Locally there is no app-facing server,
-> so `server.py` drives the same graph over plain HTTP/SSE. On Atlas, drop
-> it and point the frontend at the platform API instead.
+> **The agent does not serve HTTP.** Per the platform contract, the runtime
+> imports the module and calls `app.run()` itself (launcher form
+> `module:attribute`); the Atlas Agent Engine exposes the client-facing
+> invoke/invokeStream/resume API on the agent's behalf, both locally
+> (`agentengine dev up`, the Magenta stack) and deployed. `app.py` therefore
+> contains no server — the CLI and the frontend talk to the platform's API.
 
 ## Local development
 
@@ -78,17 +76,29 @@ and approvals pause across processes exactly like on Atlas. Set
 
 ## Web UI (TanStack Start)
 
-`frontend/` is a TanStack Start (React + Vite) chat client for the local API:
+`frontend/` is a TanStack Start (React + Vite) chat client for the platform's
+invocation API:
 
 ```bash
-make serve                              # backend on http://localhost:8000
-cd frontend && npm install && npm run dev   # UI on http://localhost:3000
+agentengine dev up                       # local Magenta stack serving the agent
+cd frontend && npm install
+cp .env.example .env                     # fill in base URL / ids / token
+npm run dev                              # UI on http://localhost:3000
 ```
 
-It streams turns over SSE (tool calls and results appear as they happen),
-renders the command-approval banner (Approve/Deny), and restores the session
-after a refresh from the checkpoint history endpoint. Point it at another
-backend with `VITE_API_URL` (default `http://localhost:8000`).
+The UI speaks the documented contract: `invokeStream` SSE frames (`text` /
+`step` / `done` / `error`) while a run streams, execution polling to detect a
+`suspended` status, and the `resume` endpoint for human review (the agent
+declares `allowed_decisions` at its interrupt point, so the review buttons are
+data-driven). Session ids are reused across turns via `X-Session-ID`.
+
+Configure with `frontend/.env` (see `.env.example`): `VITE_AE_BASE_URL`,
+`VITE_AE_PROJECT_ID`, `VITE_AE_WORKSPACE_ID`, optional `VITE_AE_TOKEN`. The
+same UI works against the local Magenta stack and a deployed agent.
+
+> The agent sandbox is a container: a local Ollama is reached via
+> `host.docker.internal`, so set `AGENT_OLLAMA_HOST=http://host.docker.internal:11434`
+> wherever the dev stack injects env (dev.yaml / .env), not `localhost`.
 
 ## Testing
 
