@@ -23,11 +23,30 @@ from langgraph.types import interrupt
 from pymongo import MongoClient
 
 from agent_engine_sdk_langgraph import App
+from agent_engine_runner_shared import get_current_custom_headers
 
 from . import tools
 from .prompts import system_prompt
 
 app = App(app_name="ae-coding-agent", app_version="0.1.0")
+
+
+# ---------------------------------------------------------------- identity
+
+def _current_user() -> str:
+    """Per-user memory identity.
+
+    Clients forward the caller's id as an ``X-Mdb-Agent-Engine-Custom-User-Id``
+    header (the gateway strips the prefix and lowercases the name); the agent
+    passes it explicitly to every memory call so each user's memories stay
+    isolated. Falls back to ``default`` when no identity is forwarded (CLI,
+    unauthenticated calls).
+    """
+    try:
+        headers = get_current_custom_headers() or {}
+    except Exception:
+        headers = {}
+    return headers.get("user-id") or "default"
 
 
 # ---------------------------------------------------------------- tools
@@ -78,6 +97,32 @@ def _approved(decision) -> bool:
 
 
 @app.tool()
+def remember(fact: str) -> str:
+    """Save a durable fact about the current user into long-term memory."""
+    try:
+        result = app.memory.save_semantic(
+            text=fact, user_id=_current_user(), label="user_fact")
+    except Exception as exc:  # memory not enabled / server down
+        return f"Memory unavailable: {exc}"
+    return ("Saved to long-term memory."
+            if result.acknowledged else
+            "Memory did not acknowledge the write.")
+
+
+@app.tool()
+def recall(query: str) -> str:
+    """Search the current user's long-term memory for relevant facts."""
+    try:
+        chunks = app.memory.search_semantic(
+            query=query, user_id=_current_user())
+    except Exception as exc:
+        return f"Memory unavailable: {exc}"
+    if not chunks:
+        return "No stored memories matched that query."
+    return "\n".join(chunk.content for chunk in chunks)
+
+
+@app.tool()
 def run_command(command: str) -> str:
     """Run a shell command in the workspace directory and return its output."""
     if not _auto_yes():
@@ -125,10 +170,37 @@ def _build_model():
     )
 
 
+class AgentState(MessagesState):
+    """Message history plus the per-turn retrieved memory context."""
+
+    memory_context: str
+
+
 def _route(state):
     """After the agent node: go to tools if it asked for any, else end."""
     last = state["messages"][-1]
     return "tools" if getattr(last, "tool_calls", None) else END
+
+
+def retrieve_memory(state: AgentState) -> dict:
+    """Pull the current user's relevant long-term memory into the state.
+
+    Runs once per turn before the agent node; a read-only best-effort step
+    (memory disabled or unreachable degrades to an empty context).
+    """
+    query = ""
+    for msg in reversed(state["messages"]):
+        if getattr(msg, "type", None) == "human":
+            query = str(msg.content)
+            break
+    if not query:
+        return {"memory_context": ""}
+    try:
+        ctx = app.memory.build_context(
+            query=query, user_id=_current_user(), max_tokens=1500)
+        return {"memory_context": ctx.formatted_context or ""}
+    except Exception:
+        return {"memory_context": ""}
 
 
 @app.entrypoint
@@ -140,17 +212,27 @@ def build_agent():
     llm = app.llm(_build_model())
     graph_tools = app.get_tools()
 
-    def call_model(state):
+    def call_model(state: AgentState):
         # Prepend a fresh system message each call (kept out of the message
         # history) so the workspace in the prompt is read lazily.
+        prompt = system_prompt()
+        memory_context = state.get("memory_context") or ""
+        if memory_context:
+            prompt += (
+                "\n\nRelevant long-term memory about this user "
+                "(per-user; do not invent what is not listed):\n"
+                f"{memory_context}"
+            )
         response = llm.bind_tools(graph_tools).invoke(
-            [SystemMessage(content=system_prompt()), *state["messages"]])
+            [SystemMessage(content=prompt), *state["messages"]])
         return {"messages": [response]}
 
-    graph = StateGraph(MessagesState)
+    graph = StateGraph(AgentState)
+    graph.add_node("recall_memory", retrieve_memory)
     graph.add_node("agent", call_model)
     graph.add_node("tools", ToolNode(graph_tools))
-    graph.set_entry_point("agent")
+    graph.set_entry_point("recall_memory")
+    graph.add_edge("recall_memory", "agent")
     graph.add_conditional_edges("agent", _route, {"tools": "tools", END: END})
     graph.add_edge("tools", "agent")
     return graph.compile(checkpointer=_checkpointer())

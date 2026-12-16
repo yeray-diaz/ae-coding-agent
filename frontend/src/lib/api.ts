@@ -65,13 +65,19 @@ async function* streamPost(
   body: unknown,
   sessionId: string | null,
   meta: InvokeMeta,
+  userId?: string,
 ): AsyncGenerator<StreamChunk> {
   const res = await fetch(
     `${CONFIG.baseUrl}/api/v1/projects/${CONFIG.projectId}` +
       `/workspaces/${CONFIG.workspaceId}/invokeStream`,
     {
       method: "POST",
-      headers: authHeaders(sessionId ? { "X-Session-ID": sessionId } : {}),
+      headers: authHeaders({
+        ...(sessionId ? { "X-Session-ID": sessionId } : {}),
+        // Forwarded per-user identity: the gateway strips the prefix and
+        // lowercases, so the agent reads it as `user-id` (memory scoping).
+        ...(userId ? { "X-Mdb-Agent-Engine-Custom-User-Id": userId } : {}),
+      }),
       body: JSON.stringify(body),
     },
   )
@@ -111,8 +117,9 @@ export async function* invokeStream(
   message: string,
   sessionId: string | null,
   meta: InvokeMeta,
+  userId?: string,
 ): AsyncGenerator<StreamChunk> {
-  yield* streamPost({ message }, sessionId, meta)
+  yield* streamPost({ message }, sessionId, meta, userId)
 }
 
 /**
@@ -126,8 +133,9 @@ export async function* resumeStream(
   sessionId: string,
   resumeMap: Record<string, string>,
   meta: InvokeMeta,
+  userId?: string,
 ): AsyncGenerator<StreamChunk> {
-  yield* streamPost({ resume_map: resumeMap }, sessionId, meta)
+  yield* streamPost({ resume_map: resumeMap }, sessionId, meta, userId)
 }
 
 // ---------------------------------------------------------------- execution lifecycle

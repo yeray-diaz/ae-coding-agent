@@ -30,6 +30,7 @@ interface SuspendState {
 }
 
 const SESSION_KEY = 'ae-coding-agent-session'
+const USER_KEY = 'ae-coding-agent-user'
 
 function describeStep(chunk: { metadata?: Record<string, unknown> }): string {
   const meta = chunk.metadata ?? {}
@@ -51,11 +52,14 @@ function Chat() {
   // Session id lives in state (not a ref read at render time) so SSR and
   // client agree on the first paint; localStorage is client-only.
   const [sessionId, setSessionId] = React.useState<string | null>(null)
+  // Per-user memory identity, forwarded as a custom header on every request.
+  const [userId, setUserId] = React.useState<string>('')
   const bottomRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
     const saved = localStorage.getItem(SESSION_KEY)
     if (saved) setSessionId(saved)
+    setUserId(localStorage.getItem(USER_KEY) ?? '')
   }, [])
 
   React.useEffect(() => {
@@ -170,7 +174,7 @@ function Chat() {
     setBusy(true)
     const meta: InvokeMeta = { sessionId, executionId: null }
     try {
-      await consume(invokeStream(text, sessionId, meta), meta)
+      await consume(invokeStream(text, sessionId, meta, userId || undefined), meta)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Turn failed'
       setError(msg.includes('409')
@@ -196,7 +200,10 @@ function Chat() {
     try {
       // The session continue path streams the resumed turn, so the
       // approval completes in place — no separate resume endpoint needed.
-      await consume(resumeStream(sid ?? '', resumeMap, meta), meta)
+      await consume(
+        resumeStream(sid ?? '', resumeMap, meta, userId || undefined),
+        meta,
+      )
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Resume failed')
     } finally {
@@ -249,6 +256,18 @@ VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
               : 'new session — invoke API via Atlas Agent Engine'}
           </p>
         </div>
+        <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+          user (memory)
+          <input
+            value={userId}
+            onChange={(e) => {
+              setUserId(e.target.value)
+              localStorage.setItem(USER_KEY, e.target.value)
+            }}
+            placeholder="default"
+            className="w-24 rounded-md border border-gray-300 px-2 py-1 text-xs dark:border-gray-700 dark:bg-gray-900"
+          />
+        </label>
         <button
           type="button"
           onClick={newSession}

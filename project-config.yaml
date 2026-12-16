@@ -1,0 +1,21 @@
+# Project-level configuration for the Atlas Agent Engine (memory lives here;
+# per-agent settings stay in workspace/agent.yaml).
+memory:
+  log_level: info
+  voyage:
+    model: "voyage-4-large"
+    dimension: 1024
+  short_term:
+    # Embed turn content on write so it is searchable immediately.
+    embed_on_write: true
+  extraction_llm:
+    # Reuse the agent's OpenAI-compatible credential (OpenRouter) via the
+    # gateway rather than a separate provider key.
+    provider: openai
+    base_url: https://openrouter.ai/api/v1
+    api_key_secret: OPENAI_API_KEY
+  extraction:
+    # Background extraction off for now; turns are recorded as short-term
+    # memory by the platform and explicit `remember` calls write semantic
+    # memory.
+    enabled: []

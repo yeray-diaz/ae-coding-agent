@@ -24,16 +24,19 @@ it builds the same graph in-process and handles approvals on stdin.
 ## Layout
 
 ```
-agent.yaml                  # platform contract: entrypoint (module:app)
-src/ae_coding_agent/
-  app.py                    # App instance, @app.tool() tools, @app.entrypoint graph builder
-  tools.py                  # sandboxed tool implementations (no LangChain imports)
-  prompts.py                # system prompt (lazy workspace read)
-  cli.py                    # local terminal CLI (TOOL mode, approvals on stdin)
+project-config.yaml         # project-level config: memory (Voyage, extraction LLM)
+workspace/                  # agent workspace (platform two-level layout)
+  agent.yaml                # entrypoint + features.memory + sandbox egress
+  pyproject.toml / uv.lock / Makefile / .env
+  src/ae_coding_agent/
+    app.py                  # App, tools (incl. remember/recall), graph with memory retrieval
+    tools.py                # sandboxed tool implementations (no LangChain imports)
+    prompts.py              # system prompt (lazy workspace read)
+    cli.py                  # local terminal CLI (TOOL mode, approvals on stdin)
+  tests/
+    test_tools.py           # unit tests: sandboxing + tool behavior
+    test_agent.py           # graph tests via the SDK's build_test_graph/FakeChatModel
 frontend/                   # TanStack Start chat UI (Vite + React + Tailwind)
-tests/
-  test_tools.py             # unit tests: sandboxing + tool behavior
-  test_agent.py             # graph tests via the SDK's build_test_graph/FakeChatModel
 ```
 
 > **The agent does not serve HTTP.** Per the platform contract, the runtime
@@ -73,6 +76,28 @@ it to `mongodb://localhost:27017`), `AGENT_MONGODB_DB` (default `ae_coding_agent
 Sessions survive process restarts (`--session <id>` resumes a past conversation),
 and approvals pause across processes exactly like on Atlas. Set
 `AGENT_MONGODB_URI=""` for in-memory-only runs (what the tests use).
+
+## Memory (per user)
+
+`features.memory: true` in `workspace/agent.yaml` enables the platform memory
+service; its settings live in the root `project-config.yaml` (`memory:` block —
+Voyage embeddings, extraction LLM reusing the OpenRouter credential).
+`VOYAGE_API_KEY` must be in `workspace/.env` **before** `agentengine dev up`
+starts the memory server.
+
+Identity is per user: the UI forwards the caller as
+`X-Mdb-Agent-Engine-Custom-User-Id` (gateway strips the prefix, lowercases to
+`user-id`), and the agent passes it to every memory call, so memories never
+leak across users:
+
+- a `recall_memory` node runs `app.memory.build_context` for the last user
+  message and injects the formatted context into the system prompt each turn
+- `remember(fact)` / `recall(query)` tools write and search semantic memory
+  (`save_semantic` / `search_semantic`)
+
+Without a forwarded identity (CLI, unauthenticated calls) everything lands
+under the `default` user. Memory failures degrade quietly (empty context,
+"Memory unavailable" tool results) so the agent works without the service.
 
 ## Web UI (TanStack Start)
 

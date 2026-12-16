@@ -17,6 +17,10 @@ jobs:
   test:
     name: Test (Python 3.13)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # The agent workspace (pyproject.toml + tests) lives in workspace/.
+        working-directory: workspace
 
     steps:
       - name: Check out repository
