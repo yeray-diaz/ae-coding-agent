@@ -1,0 +1,90 @@
+# ae-coding-agent
+
+A coding agent for **MongoDB Atlas Agent Engine**, built with the
+`agent-engine-sdk-langgraph` SDK on LangGraph. The agent reads, writes,
+searches, and runs commands in a workspace directory, pausing for human
+approval before any shell command.
+
+## What the platform provides (vs. a self-hosted server)
+
+On Atlas Agent Engine, the serving layer is bundled — this repo contains
+only the agent itself:
+
+| Concern | Who handles it |
+|---|---|
+| Sessions, history, streaming | Platform (runtime endpoints + `stream()` events) |
+| Conversation state / approvals | Platform MongoDB checkpointer + durable native `interrupt()` |
+| Audited LLM I/O, tracing | Platform (`app.llm()` wrapper; tracing always on) |
+| Tenancy isolation | Platform workspace scoping (`session_id:workspace_id` keys) |
+| **Tools, prompt, graph** | **This repo** (`src/ae_coding_agent/`) |
+
+Locally there is no platform, so `cli.py` provides the TOOL-mode equivalent:
+it builds the same graph in-process and handles approvals on stdin.
+
+## Layout
+
+```
+agent.yaml                  # platform config: name + entrypoint (module:app)
+src/ae_coding_agent/
+  app.py                    # App instance, @app.tool() tools, @app.entrypoint graph builder
+  tools.py                  # sandboxed tool implementations (no LangChain imports)
+  prompts.py                # system prompt (lazy workspace read)
+  cli.py                    # local TOOL-mode CLI (approvals on stdin)
+tests/
+  test_tools.py             # unit tests: sandboxing + tool behavior
+  test_agent.py             # graph tests via the SDK's build_test_graph/FakeChatModel
+```
+
+## Local development
+
+Requires Python 3.12+ and a local Ollama serving the model (default
+`qwen4:35b-a3b-dflash2-nvfp4`; override with `AGENT_MODEL`).
+
+```bash
+uv sync
+cd /path/to/your/project          # the workspace the agent will operate in
+
+# one-shot task (approvals prompted on stdin unless --yes):
+PROMPT="summarize this project" uv run --project /path/to/ae-coding-agent \
+    python -m ae_coding_agent.cli
+
+# ...or from this repo:
+PROMPT="summarize this project" make run
+PROMPT="..." make run --yes       # skip approvals (non-interactive default: deny)
+
+# interactive REPL:
+uv run python -m ae_coding_agent.cli
+```
+
+Config env vars: `AGENT_MODEL`, `AGENT_OLLAMA_HOST` (default
+`http://localhost:11434`), `AGENT_NUM_CTX` (default 8192), `AGENT_AUTO_YES`.
+
+## Testing
+
+Two layers, both hermetic (no LLM provider, no MongoDB):
+
+```bash
+make test              # full suite
+make test-unit         # tool unit tests only (fast)
+```
+
+- `tests/test_tools.py` — the pure tool functions in a temp workspace.
+- `tests/test_agent.py` — the compiled graph driven with the SDK's
+  `FakeChatModel` + `build_test_graph` + `assert_tool_calls`, including the
+  interrupt/approval flow (resume with `Command(resume=True/False)`).
+
+## Deploying
+
+The platform reads `agent.yaml` (`entrypoint: ae_coding_agent.app:app`),
+installs the package, and dispatches `app.run()` with `RUNNER_MODE=aer`.
+Memory and deep-agent features are off by default; enable via `agent.yaml`
+(`features.memory: true`) if needed.
+
+## Notes
+
+- In TOOL mode `app.checkpointer()` returns `None` (checkpointing is the
+  platform's in non-AER modes); the graph falls back to an in-memory saver,
+  so local sessions don't survive process restarts.
+- Tool paths are sandboxed to the workspace (`resolve_path` rejects escapes).
+- Shell commands pause the graph via LangGraph's native `interrupt()` — the
+  same primitive the platform replays durably in AER mode.

@@ -1,0 +1,28 @@
+[project]
+name = "ae-coding-agent"
+version = "0.1.0"
+description = "Coding agent for MongoDB Atlas Agent Engine (LangGraph SDK)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "agent-engine-sdk-langgraph==0.11.19",
+    "langchain-ollama",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ae_coding_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+    "integration: exercises the compiled graph end to end (in-process)",
+]

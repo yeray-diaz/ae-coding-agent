@@ -1,0 +1,121 @@
+"""The agent, for MongoDB Atlas Agent Engine.
+
+This module defines the tools and the LangGraph graph; everything around it
+is the platform's: serving, sessions, streaming, durable approvals, the
+MongoDB checkpointer (``app.checkpointer()``), and tracing.
+
+- On Atlas, the platform loads ``app`` (see ``agent.yaml``) and dispatches
+  ``app.run()``; in AER mode the LLM calls are wrapped for audited I/O.
+- Locally, the CLI (``cli.py``) builds the same graph in-process under
+  ``RUNNER_MODE=tool`` — raw objects, no platform services.
+"""
+from __future__ import annotations
+
+import os
+
+from langchain_core.messages import SystemMessage
+from langchain_ollama import ChatOllama
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
+from langgraph.types import interrupt
+
+from agent_engine_sdk_langgraph import App
+
+from . import tools
+from .prompts import system_prompt
+
+app = App(app_name="ae-coding-agent", app_version="0.1.0")
+
+
+# ---------------------------------------------------------------- tools
+
+def _auto_yes() -> bool:
+    """Read per call (no cross-module mutable global): AGENT_AUTO_YES=1 skips
+    the approval interrupt — used by the CLI's --yes flag and dev runs."""
+    return os.environ.get("AGENT_AUTO_YES", "").lower() in ("1", "true", "yes")
+
+
+@app.tool()
+def read_file(path: str, offset: int = 1, limit: int = 2000) -> str:
+    """Read a text file from the workspace. Returns contents with line numbers."""
+    return tools.tool_read_file({"path": path, "offset": offset, "limit": limit})
+
+
+@app.tool()
+def write_file(path: str, content: str) -> str:
+    """Write content to a file, creating it (and parent dirs) if needed. Overwrites existing files."""
+    return tools.tool_write_file({"path": path, "content": content})
+
+
+@app.tool()
+def list_dir(path: str = ".") -> str:
+    """List the entries of a directory inside the workspace."""
+    return tools.tool_list_dir({"path": path})
+
+
+@app.tool()
+def search_files(pattern: str, path: str = ".") -> str:
+    """Search file contents in the workspace with a regex pattern."""
+    return tools.tool_search_files({"pattern": pattern, "path": path})
+
+
+@app.tool()
+def run_command(command: str) -> str:
+    """Run a shell command in the workspace directory and return its output."""
+    if not _auto_yes():
+        # Pause the graph right here. On Atlas this is a durable native
+        # interrupt: the platform persists the pause across processes and
+        # resumes with Command(resume=True/False).
+        approved = interrupt({"command": command})
+        if not approved:
+            return ("Error: the user did not approve this command. "
+                    "Do not retry the same command; find another approach.")
+    return tools.tool_run_command({"command": command})
+
+
+# ---------------------------------------------------------------- graph
+
+def _build_model() -> ChatOllama:
+    return ChatOllama(
+        model=os.environ.get("AGENT_MODEL", "qwen4:35b-a3b-dflash2-nvfp4"),
+        base_url=os.environ.get("AGENT_OLLAMA_HOST", "http://localhost:11434"),
+        num_ctx=int(os.environ.get("AGENT_NUM_CTX", "8192")),
+    )
+
+
+def _route(state):
+    """After the agent node: go to tools if it asked for any, else end."""
+    last = state["messages"][-1]
+    return "tools" if getattr(last, "tool_calls", None) else END
+
+
+@app.entrypoint
+def build_agent():
+    """Build the compiled LangGraph agent (model + tools + checkpointer).
+
+    Shared by the platform entrypoint (AER) and the local CLI (TOOL mode).
+    """
+    llm = app.llm(_build_model())
+    graph_tools = app.get_tools()
+
+    def call_model(state):
+        # Prepend a fresh system message each call (kept out of the message
+        # history) so the workspace in the prompt is read lazily.
+        response = llm.bind_tools(graph_tools).invoke(
+            [SystemMessage(content=system_prompt()), *state["messages"]])
+        return {"messages": [response]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("agent", call_model)
+    graph.add_node("tools", ToolNode(graph_tools))
+    graph.set_entry_point("agent")
+    graph.add_conditional_edges("agent", _route, {"tools": "tools", END: END})
+    graph.add_edge("tools", "agent")
+    # Platform checkpointer on Atlas; in-memory fallback for local TOOL mode
+    # (where app.checkpointer() returns None).
+    return graph.compile(checkpointer=app.checkpointer() or InMemorySaver())
+
+
+if __name__ == "__main__":
+    app.run()

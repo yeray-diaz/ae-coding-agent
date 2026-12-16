@@ -1,0 +1,2 @@
+name: ae-coding-agent
+entrypoint: ae_coding_agent.app:app
