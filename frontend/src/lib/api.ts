@@ -60,9 +60,9 @@ export interface StreamChunk {
   execution_id?: string
 }
 
-/** POST invokeStream and yield each SSE frame as it arrives. */
-export async function* invokeStream(
-  message: string,
+/** POST the invocation endpoint with an arbitrary body and SSE-parse it. */
+async function* streamPost(
+  body: unknown,
   sessionId: string | null,
   meta: InvokeMeta,
 ): AsyncGenerator<StreamChunk> {
@@ -72,7 +72,7 @@ export async function* invokeStream(
     {
       method: "POST",
       headers: authHeaders(sessionId ? { "X-Session-ID": sessionId } : {}),
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(body),
     },
   )
   if (!res.ok || !res.body) {
@@ -104,6 +104,30 @@ export async function* invokeStream(
       }
     }
   }
+}
+
+/** Start a turn (message body). */
+export async function* invokeStream(
+  message: string,
+  sessionId: string | null,
+  meta: InvokeMeta,
+): AsyncGenerator<StreamChunk> {
+  yield* streamPost({ message }, sessionId, meta)
+}
+
+/**
+ * Continue a suspended session: the session continue path takes a
+ * resume_map keyed by interrupt id (the platform's own guidance when a
+ * session has pending agent interrupts). Returns the continued turn's
+ * stream, so approvals complete in-place instead of needing a separate
+ * resume endpoint.
+ */
+export async function* resumeStream(
+  sessionId: string,
+  resumeMap: Record<string, string>,
+  meta: InvokeMeta,
+): AsyncGenerator<StreamChunk> {
+  yield* streamPost({ resume_map: resumeMap }, sessionId, meta)
 }
 
 // ---------------------------------------------------------------- execution lifecycle
@@ -140,22 +164,7 @@ export async function waitUntilSettled(
   }
 }
 
-export async function resumeExecution(
-  executionId: string,
-  decision: string,
-): Promise<ExecutionState> {
-  const res = await fetch(
-    `${CONFIG.baseUrl}/api/v1/projects/${CONFIG.projectId}` +
-      `/executions/${executionId}/resume?workspace_id=${CONFIG.workspaceId}`,
-    {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({ decision }),
-    },
-  )
-  if (!res.ok) throw new Error(`resume failed: ${res.status}`)
-  return (await res.json()) as ExecutionState
-}
+
 
 /** One pending interrupt inside a suspended execution's context. */
 export interface SuspendInterrupt {

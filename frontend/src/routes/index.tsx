@@ -2,15 +2,14 @@ import { createFileRoute } from '@tanstack/react-router'
 import * as React from 'react'
 
 import {
-  allowedDecisions,
   isConfigured,
   invokeStream,
   parseSuspendInterrupts,
-  resumeExecution,
+  resumeStream,
   waitUntilSettled,
-  CONFIG,
-  type ExecutionState,
   type InvokeMeta,
+  type StreamChunk,
+  type SuspendInterrupt,
 } from '~/lib/api'
 
 export const Route = createFileRoute('/')({
@@ -23,6 +22,12 @@ type ChatItem =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string; live?: boolean }
   | { kind: 'step'; text: string }
+
+interface SuspendState {
+  sessionId: string | null
+  executionId: string
+  interrupts: SuspendInterrupt[]
+}
 
 const SESSION_KEY = 'ae-coding-agent-session'
 
@@ -41,10 +46,7 @@ function Chat() {
   const [items, setItems] = React.useState<ChatItem[]>([])
   const [input, setInput] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const [suspend, setSuspend] = React.useState<{
-    executionId: string
-    state: ExecutionState
-  } | null>(null)
+  const [suspend, setSuspend] = React.useState<SuspendState | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   // Session id lives in state (not a ref read at render time) so SSR and
   // client agree on the first paint; localStorage is client-only.
@@ -60,8 +62,8 @@ function Chat() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [items, busy, suspend])
 
-  function appendAssistant(text: string, live = false) {
-    setItems((prev) => [...prev, { kind: 'assistant', text, live }])
+  function appendAssistant(text: string) {
+    setItems((prev) => [...prev, { kind: 'assistant', text }])
   }
 
   function appendLiveText(delta: string) {
@@ -88,75 +90,91 @@ function Chat() {
     )
   }
 
+  /** Consume one turn stream (a message or a resume) into the UI. */
+  async function consume(
+    gen: AsyncGenerator<StreamChunk>,
+    meta: InvokeMeta,
+  ) {
+    let streamed = ''
+    let terminal = false
+    for await (const chunk of gen) {
+      if (chunk.chunk_type === 'text' && chunk.content) {
+        streamed += chunk.content
+        appendLiveText(chunk.content)
+      } else if (chunk.chunk_type === 'progress' || chunk.chunk_type === 'step') {
+        setItems((prev) => [...prev, { kind: 'step', text: describeStep(chunk) }])
+      } else if (chunk.chunk_type === 'error') {
+        setError(chunk.error || chunk.content || 'run failed')
+        terminal = true
+      } else if (chunk.chunk_type === 'done') {
+        const st = chunk.metadata ?? {}
+        if (st.status === 'suspended') {
+          setSuspend({
+            sessionId: meta.sessionId,
+            executionId: chunk.execution_id ?? meta.executionId ?? '',
+            interrupts: parseSuspendInterrupts({
+              status: 'suspended',
+              suspend_context: st.suspend_context,
+            }),
+          })
+        }
+        terminal = true
+      } else if (chunk.chunk_type === 'metadata') {
+        const st = chunk.metadata ?? {}
+        if (st.status === 'suspended' || st.suspend_context) {
+          setSuspend({
+            sessionId: meta.sessionId,
+            executionId: chunk.execution_id ?? meta.executionId ?? '',
+            interrupts: parseSuspendInterrupts({
+              status: 'suspended',
+              suspend_context: st.suspend_context,
+            }),
+          })
+          terminal = true
+        }
+      }
+    }
+    sealLiveText()
+    if (meta.sessionId) {
+      setSessionId(meta.sessionId)
+      localStorage.setItem(SESSION_KEY, meta.sessionId)
+    }
+    // Opportunistic: the local Magenta stack has no executions poll
+    // endpoint (404); a deployed one does. Ignore poll failures — the
+    // stream already reported error/done/suspend when it could.
+    if (!terminal && meta.executionId) {
+      try {
+        const state = await waitUntilSettled(meta.executionId)
+        if (state.status === 'suspended') {
+          setSuspend({
+            sessionId: meta.sessionId,
+            executionId: meta.executionId,
+            interrupts: parseSuspendInterrupts(state),
+          })
+        } else if (state.status === 'error') {
+          setError('The run failed — see the execution logs.')
+        } else if (!streamed && state.response) {
+          appendAssistant(String(state.response))
+        }
+      } catch {
+        // no poll endpoint on this stack
+      }
+    }
+  }
+
   async function send(text: string) {
     if (!text.trim() || busy || suspend) return
     setInput('')
     setError(null)
     setItems((prev) => [...prev, { kind: 'user', text }])
     setBusy(true)
-
-    const meta: InvokeMeta = {
-      sessionId,
-      executionId: null,
-    }
-    let streamed = ''
-    let terminal = false
+    const meta: InvokeMeta = { sessionId, executionId: null }
     try {
-      for await (const chunk of invokeStream(text, meta.sessionId, meta)) {
-        if (chunk.chunk_type === 'text' && chunk.content) {
-          streamed += chunk.content
-          appendLiveText(chunk.content)
-        } else if (chunk.chunk_type === 'progress' || chunk.chunk_type === 'step') {
-          setItems((prev) => [...prev, { kind: 'step', text: describeStep(chunk) }])
-        } else if (chunk.chunk_type === 'error') {
-          setError(chunk.error || chunk.content || 'run failed')
-          terminal = true
-        } else if (chunk.chunk_type === 'done') {
-          const st = chunk.metadata ?? {}
-          if (st.status === 'suspended') {
-            setSuspend({
-              executionId: chunk.execution_id ?? meta.executionId ?? '',
-              state: { status: 'suspended', suspend_context: st.suspend_context },
-            })
-          }
-          terminal = true
-        } else if (chunk.chunk_type === 'metadata') {
-          const st = chunk.metadata ?? {}
-          if (st.status === 'suspended' || st.suspend_context) {
-            setSuspend({
-              executionId: chunk.execution_id ?? meta.executionId ?? '',
-              state: st as ExecutionState,
-            })
-            terminal = true
-          }
-        }
-      }
-      sealLiveText()
-      if (meta.sessionId) {
-        setSessionId(meta.sessionId)
-        localStorage.setItem(SESSION_KEY, meta.sessionId)
-      }
-      // Opportunistic: the local Magenta stack has no executions poll
-      // endpoint (404); a deployed one does. Ignore poll failures — the
-      // stream already reported error/done/suspend when it could.
-      if (!terminal && meta.executionId) {
-        try {
-          const state = await waitUntilSettled(meta.executionId)
-          if (state.status === 'suspended') {
-            setSuspend({ executionId: meta.executionId, state })
-          } else if (state.status === 'error') {
-            setError('The run failed — see the execution logs.')
-          } else if (!streamed && state.response) {
-            appendAssistant(String(state.response))
-          }
-        } catch {
-          // no poll endpoint on this stack
-        }
-      }
+      await consume(invokeStream(text, sessionId, meta), meta)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Turn failed'
       setError(msg.includes('409')
-        ? 'This session has a suspended execution waiting for a decision. Resume it (deployed stacks) or start a New session.'
+        ? 'This session has a suspended execution waiting for a decision. Approve it above, or start a New session.'
         : msg)
     } finally {
       setBusy(false)
@@ -165,27 +183,22 @@ function Chat() {
 
   async function decide(decision: string) {
     if (!suspend || busy) return
-    const { executionId, state } = suspend
+    const { sessionId: sid, interrupts } = suspend
     setSuspend(null)
-    setItems((prev) => [...prev, { kind: 'user', text: `Decision: ${decision}` }])
+    setItems((prev) => [
+      ...prev,
+      { kind: 'user', text: `Decision: ${decision}` },
+    ])
     setBusy(true)
+    const resumeMap: Record<string, string> = {}
+    for (const interrupt of interrupts) resumeMap[interrupt.id] = decision
+    const meta: InvokeMeta = { sessionId: sid, executionId: suspend.executionId }
     try {
-      await resumeExecution(executionId, decision)
-      const settled = await waitUntilSettled(executionId)
-      if (settled.status === 'suspended') {
-        setSuspend({ executionId, state: settled })
-      } else if (settled.status === 'completed') {
-        if (settled.response) appendAssistant(String(settled.response))
-      } else if (settled.status === 'error') {
-        setError('The resumed run failed — see the execution logs.')
-      }
+      // The session continue path streams the resumed turn, so the
+      // approval completes in place — no separate resume endpoint needed.
+      await consume(resumeStream(sid ?? '', resumeMap, meta), meta)
     } catch (e) {
-      // The local Magenta stack has no resume endpoint (cloud-only in
-      // public preview); say so instead of a bare 404.
-      const msg = e instanceof Error ? e.message : 'Resume failed'
-      setError(msg.includes('404')
-        ? 'Resume endpoint not available on this local stack — HITL review via API is cloud-only in public preview.'
-        : msg)
+      setError(e instanceof Error ? e.message : 'Resume failed')
     } finally {
       setBusy(false)
     }
@@ -266,7 +279,7 @@ VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
             <p className="mb-2 font-medium">
               Execution suspended for human review:
             </p>
-            {parseSuspendInterrupts(suspend.state).map((interrupt) => (
+            {suspend.interrupts.map((interrupt) => (
               <code
                 key={interrupt.id}
                 className="mb-2 block break-all rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10"
@@ -275,17 +288,19 @@ VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
               </code>
             ))}
             <div className="flex flex-wrap gap-2">
-              {allowedDecisions(suspend.state).map((decision) => (
-                <button
-                  key={decision}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => decide(decision)}
-                  className="rounded-md bg-green-600 px-3 py-1.5 text-white hover:bg-green-700 disabled:opacity-50"
-                >
-                  {decision}
-                </button>
-              ))}
+              {(suspend.interrupts[0]?.allowed_decisions ?? ['approve', 'reject']).map(
+                (decision) => (
+                  <button
+                    key={decision}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => decide(decision)}
+                    className="rounded-md bg-green-600 px-3 py-1.5 text-white hover:bg-green-700 disabled:opacity-50"
+                  >
+                    {decision}
+                  </button>
+                ),
+              )}
             </div>
           </div>
         )}

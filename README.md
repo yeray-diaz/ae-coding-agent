@@ -111,12 +111,16 @@ same UI works against the local Magenta stack and a deployed agent.
 - The API's browser-CORS allow-list omits custom headers (`X-Session-ID`),
   so browsers cannot call the API directly; the Vite dev server proxies
   `/api/v1/*` same-origin (see `vite.config.ts`).
-- The local stack does not serve the `executions/{id}` poll or `resume`
-  endpoints (cloud-only in public preview). The UI is therefore
-  stream-driven: a suspended run arrives as a `done` chunk with
-  `metadata.status == "suspended"` and a JSON-string `suspend_context`
-  (`interrupts[].value.{command, allowed_decisions}`); the `agentengine
-  invoke` interactive review still works locally for HITL.
+- A suspended run arrives as a `done` chunk with `metadata.status ==
+  "suspended"` and a JSON-string `suspend_context`
+  (`interrupts[].value.{command, allowed_decisions}`).
+- Resuming a suspended session goes through the **session continue path**:
+  `invokeStream` with the `X-Session-ID` header and a `resume_map` keyed by
+  interrupt id — the UI uses this for its Approve/Reject buttons and it
+  works on the local stack. The project-scoped
+  `/executions/{id}/resume` route documented for deployed agents is *not*
+  served by the local stack (404), and polling it is therefore skipped;
+  the stream alone decides the turn's outcome.
 - Agent process env comes from the guest env files `.agentengine/aer.env`
   and `.agentengine/tool-boot.env` (CLI-written). The repo `.env` is *not*
   copied into the dev image, and the CLI's env-watch can miss edits — if
