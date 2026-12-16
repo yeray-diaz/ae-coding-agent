@@ -30,10 +30,20 @@ src/ae_coding_agent/
   tools.py                  # sandboxed tool implementations (no LangChain imports)
   prompts.py                # system prompt (lazy workspace read)
   cli.py                    # local TOOL-mode CLI (approvals on stdin)
+  server.py                 # local dev HTTP API (FastAPI + SSE) — see note below
+frontend/                   # TanStack Start chat UI (Vite + React + Tailwind)
 tests/
   test_tools.py             # unit tests: sandboxing + tool behavior
   test_agent.py             # graph tests via the SDK's build_test_graph/FakeChatModel
+  test_server.py            # HTTP API tests: SSE turns, approval flow, history
 ```
+
+> **`server.py` is a local dev shim, not a replacement for the platform.**
+> The SDK's bundled servers (`AERServer` / `ToolServer`) speak Atlas
+> Agent Engine's *internal* protocol inside platform pods; the client-facing
+> API on Atlas is the hosted service. Locally there is no app-facing server,
+> so `server.py` drives the same graph over plain HTTP/SSE. On Atlas, drop
+> it and point the frontend at the platform API instead.
 
 ## Local development
 
@@ -65,6 +75,20 @@ it to `mongodb://localhost:27017`), `AGENT_MONGODB_DB` (default `ae_coding_agent
 Sessions survive process restarts (`--session <id>` resumes a past conversation),
 and approvals pause across processes exactly like on Atlas. Set
 `AGENT_MONGODB_URI=""` for in-memory-only runs (what the tests use).
+
+## Web UI (TanStack Start)
+
+`frontend/` is a TanStack Start (React + Vite) chat client for the local API:
+
+```bash
+make serve                              # backend on http://localhost:8000
+cd frontend && npm install && npm run dev   # UI on http://localhost:3000
+```
+
+It streams turns over SSE (tool calls and results appear as they happen),
+renders the command-approval banner (Approve/Deny), and restores the session
+after a refresh from the checkpoint history endpoint. Point it at another
+backend with `VITE_API_URL` (default `http://localhost:8000`).
 
 ## Testing
 

@@ -7,6 +7,9 @@ test module imports the package.
 import os
 
 os.environ.setdefault("RUNNER_MODE", "tool")
+# Hermetic tests: never touch a real MongoDB (the CLI/server default to
+# localhost; the library default is in-memory).
+os.environ["AGENT_MONGODB_URI"] = ""
 
 import pytest
 

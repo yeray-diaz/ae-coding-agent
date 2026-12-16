@@ -2,9 +2,14 @@
 #
 # Common tasks. Run `make help` to list them.
 
-.PHONY: help test test-unit test-integration run
+.PHONY: help test test-unit test-integration run serve dev
 
 PYTEST_ARGS ?=
+
+HOST   ?= 127.0.0.1
+PORT   ?= 8000
+
+UVICORN := uv run uvicorn ae_coding_agent.server:app
 
 help:
 	@echo "ae-coding-agent — coding agent for Atlas Agent Engine (LangGraph SDK)"
@@ -13,9 +18,17 @@ help:
 	@echo "  make test-unit            Run unit tests only (fast)"
 	@echo "  make test-integration     Run integration tests only"
 	@echo "  make run                  Run the local CLI: PROMPT=\"task\" make run"
+	@echo "  make serve                Run the local API server on $(HOST):$(PORT)"
+	@echo "  make dev                  Run the API server with auto-reload"
 	@echo ""
 	@echo "Local runs use TOOL mode against a local Ollama;"
 	@echo "override with AGENT_MODEL / AGENT_OLLAMA_HOST env vars."
+
+serve:
+	$(UVICORN) --host $(HOST) --port $(PORT)
+
+dev:
+	$(UVICORN) --host $(HOST) --port $(PORT) --reload --reload-exclude '.venv/*' --reload-exclude 'frontend/*'
 
 test:
 	uv run pytest $(PYTEST_ARGS)

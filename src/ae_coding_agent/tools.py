@@ -15,7 +15,9 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- constants
 
-WORKSPACE = Path.cwd().resolve()  # the directory the agent operates in
+# The directory the agent operates in. The CLI uses the cwd; the server can
+# be pointed at a specific project with AGENT_WORKSPACE.
+WORKSPACE = Path(os.environ.get("AGENT_WORKSPACE", "") or Path.cwd()).resolve()
 MAX_TOOL_OUTPUT = 20_000          # chars of tool output kept in context
 CMD_TIMEOUT = 300                 # seconds a shell command may run
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
