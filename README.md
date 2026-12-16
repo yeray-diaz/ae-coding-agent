@@ -59,6 +59,13 @@ uv run python -m ae_coding_agent.cli
 Config env vars: `AGENT_MODEL`, `AGENT_OLLAMA_HOST` (default
 `http://localhost:11434`), `AGENT_NUM_CTX` (default 8192), `AGENT_AUTO_YES`.
 
+Local runs persist to **your own MongoDB** — the same `langgraph-checkpoint-mongodb`
+library the platform uses, but self-hosted: `AGENT_MONGODB_URI` (the CLI defaults
+it to `mongodb://localhost:27017`), `AGENT_MONGODB_DB` (default `ae_coding_agent`).
+Sessions survive process restarts (`--session <id>` resumes a past conversation),
+and approvals pause across processes exactly like on Atlas. Set
+`AGENT_MONGODB_URI=""` for in-memory-only runs (what the tests use).
+
 ## Testing
 
 Two layers, both hermetic (no LLM provider, no MongoDB):
@@ -83,8 +90,8 @@ Memory and deep-agent features are off by default; enable via `agent.yaml`
 ## Notes
 
 - In TOOL mode `app.checkpointer()` returns `None` (checkpointing is the
-  platform's in non-AER modes); the graph falls back to an in-memory saver,
-  so local sessions don't survive process restarts.
+  platform's in AER mode); the graph then uses your MongoDB (or in-memory if
+  `AGENT_MONGODB_URI=""`), so local sessions can persist across processes.
 - Tool paths are sandboxed to the workspace (`resolve_path` rejects escapes).
 - Shell commands pause the graph via LangGraph's native `interrupt()` — the
   same primitive the platform replays durably in AER mode.

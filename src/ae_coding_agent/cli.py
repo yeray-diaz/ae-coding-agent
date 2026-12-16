@@ -18,6 +18,9 @@ import os
 # TOOL mode must be set before the SDK's App is constructed — app.py builds
 # it at module level. The platform sets RUNNER_MODE=aer in deployments.
 os.environ.setdefault("RUNNER_MODE", "tool")
+# Local runs persist to your MongoDB by default (like the platform's store,
+# but self-hosted). AGENT_MONGODB_URI="" -> in-memory only.
+os.environ.setdefault("AGENT_MONGODB_URI", "mongodb://localhost:27017")
 
 import argparse
 import logging
@@ -98,7 +101,7 @@ def main() -> None:
 
     thread_id = args.session or uuid.uuid4().hex[:12]
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 60}
-    log.info("session: %s (TOOL mode — in-memory checkpointing)", thread_id)
+    log.info("session: %s (TOOL mode)", thread_id)
 
     if args.prompt:
         run_turn(graph, config, {"messages": [args.prompt]})

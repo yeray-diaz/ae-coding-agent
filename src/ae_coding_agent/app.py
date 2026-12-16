@@ -16,9 +16,11 @@ import os
 from langchain_core.messages import SystemMessage
 from langchain_ollama import ChatOllama
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.mongodb import MongoDBSaver
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
+from pymongo import MongoClient
 
 from agent_engine_sdk_langgraph import App
 
@@ -112,9 +114,30 @@ def build_agent():
     graph.set_entry_point("agent")
     graph.add_conditional_edges("agent", _route, {"tools": "tools", END: END})
     graph.add_edge("tools", "agent")
-    # Platform checkpointer on Atlas; in-memory fallback for local TOOL mode
-    # (where app.checkpointer() returns None).
-    return graph.compile(checkpointer=app.checkpointer() or InMemorySaver())
+    return graph.compile(checkpointer=_checkpointer())
+
+
+def _checkpointer():
+    """Resolve the graph's checkpointer.
+
+    - AER (platform): the platform's project-scoped MongoDB store
+      (``app.checkpointer()``).
+    - TOOL mode: the platform is absent, so bring your own MongoDB —
+      ``AGENT_MONGODB_URI`` (default ``mongodb://localhost:27017`` when run
+      via the CLI), database ``AGENT_MONGODB_DB`` (default ``ae_coding_agent``).
+      Sessions then survive process restarts, and approvals pause across
+      processes like on Atlas. Set ``AGENT_MONGODB_URI=""`` for in-memory-only
+      (what the tests use).
+    """
+    platform = app.checkpointer()
+    if platform is not None:
+        return platform
+    uri = os.environ.get("AGENT_MONGODB_URI", "")
+    if not uri:
+        return InMemorySaver()
+    return MongoDBSaver(MongoClient(uri),
+                        db_name=os.environ.get("AGENT_MONGODB_DB",
+                                               "ae_coding_agent"))
 
 
 if __name__ == "__main__":
