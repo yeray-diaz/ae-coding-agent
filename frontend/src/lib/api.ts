@@ -157,12 +157,46 @@ export async function resumeExecution(
   return (await res.json()) as ExecutionState
 }
 
+/** One pending interrupt inside a suspended execution's context. */
+export interface SuspendInterrupt {
+  id: string
+  command: string | null
+  allowed_decisions: string[]
+}
+
+/**
+ * Parse a suspend context. The local stack carries it as a JSON *string*
+ * shaped `{interrupts: [{id, value: {command, allowed_decisions}}],
+ * resume_schema}`; deployed stacks may send the object form.
+ */
+export function parseSuspendInterrupts(state: ExecutionState): SuspendInterrupt[] {
+  let ctx: unknown = state.suspend_context
+  if (typeof ctx === "string") {
+    try {
+      ctx = JSON.parse(ctx)
+    } catch {
+      ctx = {}
+    }
+  }
+  const c = ctx as {
+    interrupts?: Array<{ id?: string; value?: Record<string, unknown> }>
+  }
+  const list = Array.isArray(c.interrupts) ? c.interrupts : []
+  return list.map((i) => {
+    const value = i.value ?? {}
+    const allowed = value.allowed_decisions
+    return {
+      id: String(i.id ?? ""),
+      command: (value.command as string | null) ?? null,
+      allowed_decisions: Array.isArray(allowed) && allowed.length > 0
+        ? allowed.map(String)
+        : ["approve", "reject"],
+    }
+  })
+}
+
 /** Decisions offered by a suspended execution (agent-declared or default). */
 export function allowedDecisions(state: ExecutionState): string[] {
-  const ctx = state.suspend_context as Record<string, unknown> | undefined
-  const list = ctx?.allowed_decisions
-  if (Array.isArray(list) && list.length > 0) {
-    return list.map(String)
-  }
-  return ["approve", "reject"]
+  const first = parseSuspendInterrupts(state)[0]
+  return first?.allowed_decisions ?? ["approve", "reject"]
 }

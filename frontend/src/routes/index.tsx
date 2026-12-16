@@ -5,6 +5,7 @@ import {
   allowedDecisions,
   isConfigured,
   invokeStream,
+  parseSuspendInterrupts,
   resumeExecution,
   waitUntilSettled,
   CONFIG,
@@ -111,6 +112,13 @@ function Chat() {
           setError(chunk.error || chunk.content || 'run failed')
           terminal = true
         } else if (chunk.chunk_type === 'done') {
+          const st = chunk.metadata ?? {}
+          if (st.status === 'suspended') {
+            setSuspend({
+              executionId: chunk.execution_id ?? meta.executionId ?? '',
+              state: { status: 'suspended', suspend_context: st.suspend_context },
+            })
+          }
           terminal = true
         } else if (chunk.chunk_type === 'metadata') {
           const st = chunk.metadata ?? {}
@@ -146,7 +154,10 @@ function Chat() {
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Turn failed')
+      const msg = e instanceof Error ? e.message : 'Turn failed'
+      setError(msg.includes('409')
+        ? 'This session has a suspended execution waiting for a decision. Resume it (deployed stacks) or start a New session.'
+        : msg)
     } finally {
       setBusy(false)
     }
@@ -255,9 +266,14 @@ VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
             <p className="mb-2 font-medium">
               Execution suspended for human review:
             </p>
-            <pre className="mb-2 max-h-40 overflow-auto rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10">
-              {JSON.stringify(suspend.state.suspend_context ?? {}, null, 2)}
-            </pre>
+            {parseSuspendInterrupts(suspend.state).map((interrupt) => (
+              <code
+                key={interrupt.id}
+                className="mb-2 block break-all rounded bg-black/5 p-2 font-mono text-xs dark:bg-white/10"
+              >
+                {interrupt.command ?? '(no command)'}
+              </code>
+            ))}
             <div className="flex flex-wrap gap-2">
               {allowedDecisions(suspend.state).map((decision) => (
                 <button

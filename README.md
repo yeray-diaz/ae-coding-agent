@@ -113,8 +113,18 @@ same UI works against the local Magenta stack and a deployed agent.
   `/api/v1/*` same-origin (see `vite.config.ts`).
 - The local stack does not serve the `executions/{id}` poll or `resume`
   endpoints (cloud-only in public preview). The UI is therefore
-  stream-driven (`error`/`done`/`metadata` chunks decide the outcome); the
-  `agentengine invoke` interactive review still works locally for HITL.
+  stream-driven: a suspended run arrives as a `done` chunk with
+  `metadata.status == "suspended"` and a JSON-string `suspend_context`
+  (`interrupts[].value.{command, allowed_decisions}`); the `agentengine
+  invoke` interactive review still works locally for HITL.
+- Agent process env comes from the guest env files `.agentengine/aer.env`
+  and `.agentengine/tool-boot.env` (CLI-written). The repo `.env` is *not*
+  copied into the dev image, and the CLI's env-watch can miss edits — if
+  your agent config isn't taking effect, append the variables to **both**
+  guest files (the LLM executes in the tool process, which reads
+  `tool-boot.env`) and `agentengine dev restart`.
+- A session with an un-resumed suspended execution rejects new invokes with
+  409; start a new session (or resume, on deployed stacks).
 
 ## Testing
 
