@@ -100,6 +100,22 @@ same UI works against the local Magenta stack and a deployed agent.
 > `host.docker.internal`, so set `AGENT_OLLAMA_HOST=http://host.docker.internal:11434`
 > wherever the dev stack injects env (dev.yaml / .env), not `localhost`.
 
+### Local-stack gaps (public preview)
+
+- LLM calls route through the platform's audited proxy, which validates a
+  **real** provider key from the project secrets — a local Ollama alone gets
+  `llm_credential_rejected`. Put a provider key (e.g. `OPENAI_API_KEY`) in the
+  repo `.env` the stack reads; `AGENT_LLM_PROVIDER=openai` +
+  `AGENT_OPENAI_BASE_URL` can still point an OpenAI-compatible client at
+  Ollama's `/v1` endpoint once a key exists.
+- The API's browser-CORS allow-list omits custom headers (`X-Session-ID`),
+  so browsers cannot call the API directly; the Vite dev server proxies
+  `/api/v1/*` same-origin (see `vite.config.ts`).
+- The local stack does not serve the `executions/{id}` poll or `resume`
+  endpoints (cloud-only in public preview). The UI is therefore
+  stream-driven (`error`/`done`/`metadata` chunks decide the outcome); the
+  `agentengine invoke` interactive review still works locally for HITL.
+
 ## Testing
 
 Two layers, both hermetic (no LLM provider, no MongoDB):

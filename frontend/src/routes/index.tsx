@@ -27,10 +27,11 @@ const SESSION_KEY = 'ae-coding-agent-session'
 
 function describeStep(chunk: { metadata?: Record<string, unknown> }): string {
   const meta = chunk.metadata ?? {}
-  const name = (meta.tool ?? meta.name ?? meta.step ?? '') as string
-  const rest = JSON.stringify(meta)
-  const text = name ? `step: ${name}` : 'step'
-  return rest && rest !== '{}' ? `${text} ${rest}`.slice(0, 200) : text
+  const name = (meta.tool_name ?? meta.tool ?? meta.name ?? meta.phase ?? '') as string
+  const phase = (meta.phase ?? '') as string
+  return name
+    ? `step: ${name}${phase ? ` (${phase})` : ''}`
+    : 'step'
 }
 
 // ---------------------------------------------------------------- component
@@ -44,12 +45,15 @@ function Chat() {
     state: ExecutionState
   } | null>(null)
   const [error, setError] = React.useState<string | null>(null)
-  const sessionRef = React.useRef<string | null>(
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem(SESSION_KEY)
-      : null,
-  )
+  // Session id lives in state (not a ref read at render time) so SSR and
+  // client agree on the first paint; localStorage is client-only.
+  const [sessionId, setSessionId] = React.useState<string | null>(null)
   const bottomRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    const saved = localStorage.getItem(SESSION_KEY)
+    if (saved) setSessionId(saved)
+  }, [])
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -91,34 +95,54 @@ function Chat() {
     setBusy(true)
 
     const meta: InvokeMeta = {
-      sessionId: sessionRef.current,
+      sessionId,
       executionId: null,
     }
     let streamed = ''
+    let terminal = false
     try {
       for await (const chunk of invokeStream(text, meta.sessionId, meta)) {
         if (chunk.chunk_type === 'text' && chunk.content) {
           streamed += chunk.content
           appendLiveText(chunk.content)
-        } else if (chunk.chunk_type === 'step') {
+        } else if (chunk.chunk_type === 'progress' || chunk.chunk_type === 'step') {
           setItems((prev) => [...prev, { kind: 'step', text: describeStep(chunk) }])
         } else if (chunk.chunk_type === 'error') {
-          setError(chunk.content ?? 'run failed')
+          setError(chunk.error || chunk.content || 'run failed')
+          terminal = true
+        } else if (chunk.chunk_type === 'done') {
+          terminal = true
+        } else if (chunk.chunk_type === 'metadata') {
+          const st = chunk.metadata ?? {}
+          if (st.status === 'suspended' || st.suspend_context) {
+            setSuspend({
+              executionId: chunk.execution_id ?? meta.executionId ?? '',
+              state: st as ExecutionState,
+            })
+            terminal = true
+          }
         }
       }
       sealLiveText()
       if (meta.sessionId) {
-        sessionRef.current = meta.sessionId
+        setSessionId(meta.sessionId)
         localStorage.setItem(SESSION_KEY, meta.sessionId)
       }
-      if (meta.executionId) {
-        const state = await waitUntilSettled(meta.executionId)
-        if (state.status === 'suspended') {
-          setSuspend({ executionId: meta.executionId, state })
-        } else if (state.status === 'error') {
-          setError('The run failed — see the execution logs.')
-        } else if (!streamed && state.response) {
-          appendAssistant(String(state.response))
+      // Opportunistic: the local Magenta stack has no executions poll
+      // endpoint (404); a deployed one does. Ignore poll failures — the
+      // stream already reported error/done/suspend when it could.
+      if (!terminal && meta.executionId) {
+        try {
+          const state = await waitUntilSettled(meta.executionId)
+          if (state.status === 'suspended') {
+            setSuspend({ executionId: meta.executionId, state })
+          } else if (state.status === 'error') {
+            setError('The run failed — see the execution logs.')
+          } else if (!streamed && state.response) {
+            appendAssistant(String(state.response))
+          }
+        } catch {
+          // no poll endpoint on this stack
         }
       }
     } catch (e) {
@@ -145,7 +169,12 @@ function Chat() {
         setError('The resumed run failed — see the execution logs.')
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Resume failed')
+      // The local Magenta stack has no resume endpoint (cloud-only in
+      // public preview); say so instead of a bare 404.
+      const msg = e instanceof Error ? e.message : 'Resume failed'
+      setError(msg.includes('404')
+        ? 'Resume endpoint not available on this local stack — HITL review via API is cloud-only in public preview.'
+        : msg)
     } finally {
       setBusy(false)
     }
@@ -153,7 +182,7 @@ function Chat() {
 
   function newSession() {
     if (busy) return
-    sessionRef.current = null
+    setSessionId(null)
     localStorage.removeItem(SESSION_KEY)
     setItems([])
     setSuspend(null)
@@ -191,8 +220,8 @@ VITE_AE_TOKEN=…         # optional; deployed agents need a bearer token`}
         <div>
           <h1 className="text-lg font-semibold">ae-coding-agent</h1>
           <p className="text-xs text-gray-500 dark:text-gray-400">
-            {sessionRef.current
-              ? `session ${sessionRef.current.slice(0, 8)}…`
+            {sessionId
+              ? `session ${sessionId.slice(0, 8)}…`
               : 'new session — invoke API via Atlas Agent Engine'}
           </p>
         </div>

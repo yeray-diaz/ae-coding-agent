@@ -30,7 +30,8 @@ export const CONFIG: AeConfig = {
 }
 
 export function isConfigured(): boolean {
-  return Boolean(CONFIG.baseUrl && CONFIG.projectId && CONFIG.workspaceId)
+  // baseUrl may be empty (same-origin + dev proxy).
+  return Boolean(CONFIG.projectId && CONFIG.workspaceId)
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -53,6 +54,8 @@ export interface InvokeMeta {
 export interface StreamChunk {
   chunk_type: string
   content?: string
+  /** Error message (the local stack puts it here, not in `content`). */
+  error?: string
   metadata?: Record<string, unknown>
   execution_id?: string
 }
